@@ -16,6 +16,7 @@ mod level;
 mod pickup;
 mod player;
 mod projectile;
+mod ragdoll;
 mod weapons;
 
 use avian3d::prelude::*;
@@ -41,6 +42,7 @@ fn main() {
             combat::CombatPlugin,
             level::LevelPlugin,
             projectile::ProjectilePlugin,
+            ragdoll::RagdollPlugin,
             player::PlayerPlugin,
             weapons::WeaponsPlugin,
             enemy::EnemyPlugin,

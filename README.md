@@ -30,6 +30,7 @@ src/
 ├── atmosphere.rs   sky, sun, ambient, fog palette
 ├── animation.rs    character clip graph and playback
 ├── projectile.rs   travelling shots
+├── ragdoll.rs      dead chasers break into jointed bodies
 ├── player.rs       spawn, look, Tnua movement, dash, death
 ├── enemy.rs        hoverer and chaser behaviours, corpses
 ├── encounter.rs    the corridor and its waves
@@ -117,6 +118,6 @@ Gameplay never touches an `AnimationPlayer`. It writes a `CharacterAction`;
   `weapons/firing.rs`; sharing it properly means lifting it somewhere common.
 - **glTF import logs `Unknown vertex attribute COLOR_1`** at startup. The Kenney
   mesh carries a second vertex-colour set Bevy does not use. Harmless.
-- **Corpses are not true ragdolls.** The animation is frozen on death and the
-  whole body tumbles as one piece. A real ragdoll simulates each bone as its own
-  jointed body.
+- **Ragdoll joint limits are uniform.** Every joint is a spherical joint with
+  the same swing/twist limits; a real knee is a hinge. At this fidelity the
+  difference does not read. Hoverers still die as a single tumbling body.

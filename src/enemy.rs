@@ -449,6 +449,14 @@ fn on_enemy_damaged(
 #[derive(Component)]
 pub struct Corpse(Timer);
 
+impl Corpse {
+    /// Public so `ragdoll.rs` can give detached bones and joints the same
+    /// lifetime as the rest of the corpse.
+    pub fn new(seconds: f32) -> Self {
+        Self(Timer::from_seconds(seconds, TimerMode::Once))
+    }
+}
+
 /// Turns a dead enemy into a physics object rather than deleting it.
 ///
 /// This is not a ragdoll - a ragdoll is a jointed skeleton of bodies simulating
@@ -468,6 +476,7 @@ fn on_enemy_died(
     mut commands: Commands,
     assets: Res<AssetServer>,
     enemies: Query<&GlobalTransform, With<Enemy>>,
+    chasers: Query<(), With<Chaser>>,
     players: Query<&GlobalTransform, With<Player>>,
 ) {
     let Ok(corpse) = enemies.get(died.entity) else {
@@ -475,6 +484,23 @@ fn on_enemy_died(
     };
 
     play_sound(&mut commands, assets.load("sounds/enemy_destroy.ogg"));
+
+    // Chasers ragdoll instead. `ragdoll.rs` observes the same event and takes
+    // the skeleton apart; all this observer does for them is retire the live
+    // enemy - including its walking capsule, which would otherwise keep
+    // colliding as an invisible pillar amongst the tumbling bones.
+    if chasers.get(died.entity).is_ok() {
+        commands
+            .entity(died.entity)
+            .remove::<Enemy>()
+            .remove::<Health>()
+            .remove::<CharacterAction>()
+            .remove::<LockedAxes>()
+            .remove::<RigidBody>()
+            .remove::<Collider>()
+            .insert(Corpse::new(CORPSE_LIFETIME));
+        return;
+    }
 
     // Flung away from whoever shot it, with some lift so it arcs rather than
     // skidding along the floor. Falls back to straight up if there is no
@@ -507,7 +533,7 @@ fn on_enemy_died(
         // playing on a body that is supposed to be limp.
         .remove::<CharacterAction>()
         .insert((
-            Corpse(Timer::from_seconds(CORPSE_LIFETIME, TimerMode::Once)),
+            Corpse::new(CORPSE_LIFETIME),
             RigidBody::Dynamic,
             // Without damping a sphere collider rolls essentially forever.
             // Mass is left to Avian, derived from the collider.
