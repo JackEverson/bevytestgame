@@ -1,38 +1,64 @@
 # tools
 
-## `convert_character.py`
+## `fbx_to_glb.py`
 
-Turns Kenney's FBX character pack into a single `.glb` Bevy can load.
-
-Bevy has no FBX support, and Kenney ships the mesh in one file with each
-animation in its own — a split glTF has no equivalent of, since one glTF file
-carries the mesh, the skeleton and every clip together. This drives Blender
-headlessly to merge them.
+Converts one Kenney FBX to glTF, since Bevy cannot load FBX.
 
 ```bash
-"/c/Program Files/Blender Foundation/Blender 5.2/blender.exe" \
-  --background --python tools/convert_character.py -- \
-  "<pack dir>" "<pack dir>/Skins/zombieMaleA.png" \
-  "$(pwd)/assets/models/characters/zombie.glb"
+B="/c/Program Files/Blender Foundation/Blender 5.2/blender.exe"
+K="<path to>/kenney_animated-characters-retro"
+
+# the model, with a skin applied
+"$B" --background --python tools/fbx_to_glb.py -- \
+  "$K/Model/characterMedium.fbx" \
+  "$(pwd)/assets/models/characters/zombie.glb" \
+  "$K/Skins/zombieMaleA.png"
+
+# each animation, on its own
+"$B" --background --python tools/fbx_to_glb.py -- \
+  "$K/Animations/idle.fbx" "$(pwd)/assets/models/characters/idle_animation.glb"
 ```
 
-What it does, and why each step is needed:
+## Why one file per clip
 
-- **Imports the base mesh and rig.**
-- **Imports each animation file, steals its action, then deletes the duplicate
-  rig it dragged in.** Every clip file contains a whole copy of the skeleton;
-  keeping them would export several skeletons and Bevy would bind to the wrong
-  one. Actions survive the deletion because `use_fake_user` pins them.
-- **Builds the material from a skin PNG.** The pack ships one untextured mesh
-  plus interchangeable skin atlases, so there is no material to import. Texture
-  interpolation is set to `Closest` to keep the pixel art crisp.
-- **Stacks every action as an NLA strip before exporting.** glTF emits one
-  animation per strip; without this only the currently-assigned action would
-  survive and the rest would silently vanish.
+A glTF file *can* hold a mesh, a skeleton and every animation together, and
+that is what an earlier version of this script tried to build. It produced
+clips Bevy reported as playing that deformed nothing: merging means moving
+actions between armatures, and Blender 4.4's slotted actions made that fail
+silently.
 
-Swapping the skin is just a different PNG argument — `humanMaleA`,
-`zombieFemaleA` and so on all fit the same rig.
+It also isn't necessary. **Bevy identifies an animated bone by a hash of its
+name path from the animation root** — so a clip exported from one file binds to
+a skeleton exported from another, as long as both came from the same rig. Every
+Kenney clip does.
 
-Clip order in the output is **idle, run, jump**, and `src/animation.rs`
-addresses them by index, so changing the list in this script means changing the
-constants there too.
+Keeping them separate means each conversion is a straight format change with
+nothing clever in it, and each file can be opened and checked on its own.
+
+## Two things to watch
+
+**Bevy only annotates a skeleton if that file has animations.** A model
+exported with no clips arrives as ordinary entities — no `AnimationTargetId`,
+no `AnimationPlayer` — and every clip silently binds to nothing.
+`src/animation.rs` compensates by annotating the rig itself, reproducing the
+loader's naming rule. If the rig's root node is ever named something other than
+`Root`, update `ANIMATION_ROOT` there to match.
+
+**Check the clip index.** An exported animation file often contains more than
+the clip you wanted: `run_animation.glb` holds a static targeting pose at index
+0 and the actual run at index 1. Loading index 0 out of habit plays a
+motionless pose, which looks exactly like a broken rig. To check a file:
+
+```bash
+python -c "
+import json,struct
+d=open('assets/models/characters/run_animation.glb','rb').read()
+n=struct.unpack('<I',d[12:16])[0]
+j=json.loads(d[20:20+n])
+print([(i,a.get('name')) for i,a in enumerate(j.get('animations',[]))])
+print('images:', len(j.get('images',[])))
+"
+```
+
+`images: 0` means the skin never made it in — the PNG has to be wired into the
+material's Base Color as an Image Texture node, not merely present in the file.

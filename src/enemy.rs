@@ -61,6 +61,8 @@ const DEATH_SPIN: f32 = 9.0;
 /// Corpses persist so you can shove them around, but not forever - with
 /// respawning enemies they would otherwise accumulate without limit.
 const CORPSE_LIFETIME: f32 = 60.0;
+/// Below this, an enemy or corpse has left the world and is removed.
+const ENEMY_KILL_HEIGHT: f32 = -40.0;
 
 pub struct EnemyPlugin;
 
@@ -73,6 +75,7 @@ impl Plugin for EnemyPlugin {
                 hoverer_attack,
                 chase_and_strike,
                 tick_corpses,
+                cull_fallen,
             ),
         )
         .add_observer(on_enemy_damaged)
@@ -310,12 +313,17 @@ fn chase_and_strike(
 
     for (mut chaser, global, mut transform, mut velocity, mut action) in &mut enemies {
         let to_player = player_transform.translation() - global.translation();
-        // Horizontal only. Steering toward a player standing on a ledge would
-        // otherwise drive it into the ground trying to walk downhill at them.
+        // Steering is horizontal - driving toward a player on a ledge above
+        // would otherwise push the chaser into the ground trying to climb.
         let flat = Vec3::new(to_player.x, 0.0, to_player.z);
         let distance = flat.length();
+        // Ranges, though, are measured in three dimensions. Using the flat
+        // distance for those let a chaser that had fallen off the walkway carry
+        // on attacking from forty units below, because horizontally it was
+        // still standing right next to you.
+        let real_distance = to_player.length();
 
-        if distance > CHASER_AGGRO_RANGE {
+        if real_distance > CHASER_AGGRO_RANGE {
             // Idle. Only horizontal velocity is cleared - zeroing Y would
             // cancel gravity and leave it hanging in the air.
             velocity.0.x = 0.0;
@@ -331,7 +339,15 @@ fn chase_and_strike(
             transform.rotation = Quat::from_rotation_y(flat.x.atan2(flat.z));
         }
 
-        if distance > CHASER_STRIKE_RANGE {
+        if real_distance > CHASER_STRIKE_RANGE {
+            // Guard against dividing by a zero-length flat vector when the
+            // player is directly overhead.
+            if distance < 0.01 {
+                velocity.0.x = 0.0;
+                velocity.0.z = 0.0;
+                set_action(&mut action, CharacterAction::Idle);
+                continue;
+            }
             let direction = flat / distance;
             velocity.0.x = direction.x * CHASER_SPEED;
             velocity.0.z = direction.z * CHASER_SPEED;
@@ -353,6 +369,26 @@ fn chase_and_strike(
                 amount: CHASER_DAMAGE,
             });
             play_sound(&mut commands, assets.load("sounds/enemy_attack.ogg"));
+        }
+    }
+}
+
+/// Anything that falls out of the world is removed.
+///
+/// The obvious reason is tidiness - a chaser that walked off an edge otherwise
+/// falls forever, and corpses kicked off the walkway stay in the simulation
+/// until their lifetime expires.
+///
+/// The important reason is that a live enemy below the level keeps its
+/// `WaveMember`, so the wave can never clear and the next section never rises.
+/// A corridor makes that far likelier than an enclosed arena did.
+fn cull_fallen(
+    mut commands: Commands,
+    fallen: Query<(Entity, &GlobalTransform), Or<(With<Enemy>, With<Corpse>)>>,
+) {
+    for (entity, transform) in &fallen {
+        if transform.translation().y < ENEMY_KILL_HEIGHT {
+            commands.entity(entity).despawn();
         }
     }
 }
@@ -438,6 +474,14 @@ fn on_enemy_died(
         .entity(died.entity)
         .remove::<Enemy>()
         .remove::<Health>()
+        // Chasers spawn with rotation locked so they cannot topple while
+        // walking. Leaving it locked on death means the corpse physically
+        // cannot tumble - it slides and rolls flat along the ground instead of
+        // falling over, which is what "it doesn't ragdoll" looks like.
+        .remove::<LockedAxes>()
+        // Nothing left to animate, and leaving it would keep the idle clip
+        // playing on a body that is supposed to be limp.
+        .remove::<CharacterAction>()
         .insert((
             Corpse(Timer::from_seconds(CORPSE_LIFETIME, TimerMode::Once)),
             RigidBody::Dynamic,

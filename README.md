@@ -90,13 +90,19 @@ arena erased the monolith completely.
 
 ## Characters
 
-`assets/models/characters/zombie.glb` is built from Kenney's FBX pack by
-`tools/convert_character.py` — see `tools/README.md`. Bevy cannot load FBX, and
-the pack splits the mesh and each animation across separate files.
+The model and its clips are **separate glTF files**, converted one-for-one from
+Kenney's FBX pack (see `tools/README.md`). Merging them in Blender means moving
+actions between armatures, which silently produces clips that report as playing
+and deform nothing.
 
-Gameplay never touches an `AnimationPlayer`. It writes a `CharacterAction` and
-`animation.rs` finds the player inside the glTF hierarchy — which appears
-asynchronously, several frames after spawn — and makes it match.
+Separate files work because Bevy binds a clip to a skeleton by hashing each
+bone's **name path**, so two exports of the same rig match. The catch: Bevy only
+annotates a skeleton when *that file* contains animations, so a model exported
+without clips arrives as plain entities. `animation.rs` annotates the rig itself,
+reproducing the loader's rule.
+
+Gameplay never touches an `AnimationPlayer`. It writes a `CharacterAction`;
+`animation.rs` finds the player and makes it match.
 
 ## Known limitations
 
@@ -109,5 +115,10 @@ asynchronously, several frames after spawn — and makes it match.
   The consistent next step is a RON level asset in the same style as weapons.
 - **Projectiles have no impact effect.** `spawn_impact` is private to
   `weapons/firing.rs`; sharing it properly means lifting it somewhere common.
-- **glTF import logs `Unknown vertex attribute COLOR_1`** twice at startup. The
-  Kenney mesh carries a second vertex-colour set Bevy does not use. Harmless.
+- **glTF import logs `Unknown vertex attribute COLOR_1`** at startup. The Kenney
+  mesh carries a second vertex-colour set Bevy does not use. Harmless.
+- **The zombie is untextured.** `zombie.glb` has a material but no embedded
+  image — the skin PNG needs wiring into Base Color as an Image Texture node
+  before export.
+- **Idle is a static pose**, borrowed from `run_animation.glb` index 0, until
+  `idle.fbx` is exported.
