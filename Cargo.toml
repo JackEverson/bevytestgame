@@ -1,0 +1,29 @@
+[package]
+name = "bevytestgame"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+avian3d = "0.7"
+bevy = "0.19"
+bevy-tnua = "0.32"
+bevy-tnua-avian3d = "0.12"
+rand = "0.9"
+ron = "0.12"
+serde = { version = "1.0.229", features = ["derive"] }
+
+[features]
+# Dev-only. Links Bevy as a shared library for much faster link times, and
+# watches the assets folder so editing a .weapon.ron updates the running game.
+# The resulting binary needs bevy_dylib.dll beside it - never ship one.
+dev = ["bevy/dynamic_linking", "bevy/file_watcher"]
+
+# Our own code stays cheap to rebuild...
+[profile.dev]
+opt-level = 1
+
+# ...while dependencies are compiled optimised once and cached. Unoptimised
+# Bevy is unusably slow at runtime, so without this you are forced into release
+# builds just to test anything.
+[profile.dev.package."*"]
+opt-level = 3

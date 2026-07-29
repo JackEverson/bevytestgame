@@ -1,0 +1,32 @@
+// Single pellet, tight spread, short cooldown - fully automatic.
+// Note that nothing marks this weapon as "automatic": holding fire with a
+// 0.1s cooldown simply produces automatic fire.
+(
+    name: "Blaster Repeater",
+
+    model: "models/blaster-repeater.glb",
+    sound: "sounds/blaster_repeater.ogg",
+    crosshair: "sprites/crosshair-repeater.png",
+
+    model_offset: (0.26, -0.34, -0.7),
+    model_rotation: (0.0, 180.0, 0.0),
+    model_scale: 0.3,
+
+    // A deep magazine, but a 0.1s cooldown empties it in four seconds flat.
+    ammo: Cells,
+    magazine_size: 40,
+    starting_reserve: 240,
+    reload_time: 2.2,
+
+    cooldown: 0.1,
+    max_distance: 10.0,
+    damage: 10.0,
+    spread: 0.5,
+    shot_count: 1,
+
+    // Per-shot kick is small, but at a 0.1s cooldown it lands ten times a
+    // second - so the climb builds fast under sustained fire. That accumulation
+    // is the recoil you feel, not any single shot.
+    kick_min: (0.012, 0.008),
+    kick_max: (0.022, 0.014),
+)

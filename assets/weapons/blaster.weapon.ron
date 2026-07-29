@@ -1,0 +1,35 @@
+// Three pellets, wide spread, slow cooldown - a shotgun.
+//
+// Fixed-size arrays are tuples in RON: `(a, b, c)`, not `[a, b, c]`.
+// Square brackets are for Vec-like sequences and will fail to parse here.
+(
+    name: "Blaster",
+
+    model: "models/blaster.glb",
+    sound: "sounds/blaster.ogg",
+    crosshair: "sprites/crosshair.png",
+
+    // Right, down and forward of the eye. Forward is -Z.
+    // Pushed further out and scaled down: at arm's length these models fill
+    // half the screen. Tune by eye - with the `dev` feature on, editing this
+    // file updates the running game.
+    model_offset: (0.26, -0.34, -0.7),
+    // The model is authored facing +Z, so it needs turning around.
+    model_rotation: (0.0, 180.0, 0.0),
+    model_scale: 0.3,
+
+    // Few shells, slow reload: every shot is a decision.
+    ammo: Shells,
+    magazine_size: 6,
+    starting_reserve: 36,
+    reload_time: 1.8,
+
+    cooldown: 0.25,
+    max_distance: 10.0,
+    damage: 25.0,
+    spread: 1.0,
+    shot_count: 3,
+
+    kick_min: (0.025, 0.025),
+    kick_max: (0.045, 0.04),
+)
