@@ -53,6 +53,10 @@ const CHASER_SPEED: f32 = 8.0;
 const CHASER_AGGRO_RANGE: f32 = 22.0;
 const CHASER_STRIKE_RANGE: f32 = 2.6;
 const CHASER_ATTACK_INTERVAL: f32 = 1.2;
+/// Vertical speed above which a chaser counts as airborne. A chaser resting on
+/// solid ground sits near zero, so this cleanly separates standing from falling
+/// without needing a ground sensor.
+const CHASER_AIRBORNE_SPEED: f32 = 2.0;
 
 /// How hard a corpse is flung away from whoever killed it, and how fast it
 /// tumbles. Enough to make death read as an impact rather than a disappearance.
@@ -323,13 +327,33 @@ fn chase_and_strike(
         // still standing right next to you.
         let real_distance = to_player.length();
 
+        // Airborne overrides everything else. A chaser that has walked off a
+        // ledge or been shoved should not keep running on the spot in mid-air.
+        // No ground sensor needed: a chaser standing on anything has almost no
+        // vertical velocity, so the threshold alone separates the two cases.
+        // Airborne overrides whatever the chase logic below would have chosen.
+        // No ground sensor needed: a chaser standing on anything has almost no
+        // vertical velocity, so the threshold alone separates the two cases.
+        //
+        // Expressed as a filter rather than an early branch because the chase
+        // logic has several exits, and an airborne check at only one of them
+        // would be overwritten by the others.
+        let airborne = velocity.0.y.abs() > CHASER_AIRBORNE_SPEED;
+        let pose = |grounded: CharacterAction| {
+            if airborne {
+                CharacterAction::Jump
+            } else {
+                grounded
+            }
+        };
+
         if real_distance > CHASER_AGGRO_RANGE {
             // Idle. Only horizontal velocity is cleared - zeroing Y would
             // cancel gravity and leave it hanging in the air.
             velocity.0.x = 0.0;
             velocity.0.z = 0.0;
             chaser.attack_timer.reset();
-            set_action(&mut action, CharacterAction::Idle);
+            set_action(&mut action, pose(CharacterAction::Idle));
             continue;
         }
 
@@ -345,7 +369,7 @@ fn chase_and_strike(
             if distance < 0.01 {
                 velocity.0.x = 0.0;
                 velocity.0.z = 0.0;
-                set_action(&mut action, CharacterAction::Idle);
+                set_action(&mut action, pose(CharacterAction::Idle));
                 continue;
             }
             let direction = flat / distance;
@@ -354,14 +378,14 @@ fn chase_and_strike(
             // Reset while closing, so arriving in reach always gives the player
             // a full interval before the first swing lands.
             chaser.attack_timer.reset();
-            set_action(&mut action, CharacterAction::Run);
+            set_action(&mut action, pose(CharacterAction::Run));
             continue;
         }
 
         // In reach: stop and swing.
         velocity.0.x = 0.0;
         velocity.0.z = 0.0;
-        set_action(&mut action, CharacterAction::Idle);
+        set_action(&mut action, pose(CharacterAction::Idle));
 
         if chaser.attack_timer.tick(time.delta()).just_finished() {
             commands.trigger(Damage {

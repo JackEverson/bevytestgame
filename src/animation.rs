@@ -21,6 +21,8 @@ use bevy::animation::{AnimatedBy, AnimationTargetId};
 use bevy::prelude::*;
 use std::time::Duration;
 
+use crate::combat::Died;
+
 pub const CHARACTER_MODEL: &str = "models/characters/zombie.glb";
 
 /// Name of the node the clips were authored against. Paths are built from here
@@ -30,13 +32,18 @@ const ANIMATION_ROOT: &str = "Root";
 
 /// Clips, as `(file, index within that file)`.
 ///
-/// The index matters as much as the file. `run_animation.glb` holds two clips -
-/// a static targeting pose at 0 and the run at 1 - so reaching for index 0 out
-/// of habit plays a motionless pose and looks exactly like a broken rig.
+/// The index matters as much as the file and cannot be guessed. Each export
+/// carries every action present in the Blender session at the time, so
+/// `idle_animation.glb` holds ten clips - five near-identical targeting poses,
+/// three copies of Idle, plus a Jump and a Run. Reaching for index 0 out of
+/// habit gets a static pose, which looks exactly like a broken rig.
+///
+/// Each clip is taken from the file named after it. `idle_animation.glb` also
+/// contains a Run, but a shorter one (0.57s against 0.71s), so the copies are
+/// not interchangeable and the named source is the one to trust.
+const CLIP_IDLE: (&str, usize) = ("models/characters/idle_animation.glb", 5);
 const CLIP_RUN: (&str, usize) = ("models/characters/run_animation.glb", 1);
-/// Standing in for a real idle until `idle.fbx` is exported. Static, but a
-/// correct rest pose rather than the T-pose the bind pose would give.
-const CLIP_IDLE: (&str, usize) = ("models/characters/run_animation.glb", 0);
+const CLIP_JUMP: (&str, usize) = ("models/characters/jump_animation.glb", 6);
 
 /// Crossfade between clips. Long enough to hide the pose change, short enough
 /// that starting to walk still feels immediate.
@@ -45,16 +52,18 @@ const BLEND_TIME: Duration = Duration::from_millis(200);
 /// The model is authored at roughly twice human height (3.77 units) with its
 /// origin between the feet.
 pub const CHARACTER_SCALE: f32 = 0.48;
-/// Kenney's characters face +Z, while Bevy treats -Z as forward. Without this
-/// the zombie moonwalks toward you.
-pub const CHARACTER_FACING_OFFSET: f32 = std::f32::consts::PI;
+/// Kenney's characters already face the way Bevy considers forward, so no
+/// correction is needed. A half-turn here is what had them running at you
+/// backwards.
+pub const CHARACTER_FACING_OFFSET: f32 = 0.0;
 
 pub struct CharacterAnimationPlugin;
 
 impl Plugin for CharacterAnimationPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(PreStartup, load_character_animations)
-            .add_systems(Update, (annotate_rig, drive_character_action).chain());
+            .add_systems(Update, (annotate_rig, drive_character_action).chain())
+            .add_observer(stop_on_death);
     }
 }
 
@@ -64,6 +73,7 @@ pub struct CharacterAnimations {
     graph: Handle<AnimationGraph>,
     idle: AnimationNodeIndex,
     run: AnimationNodeIndex,
+    jump: AnimationNodeIndex,
 }
 
 /// What a character should currently look like it is doing.
@@ -75,6 +85,10 @@ pub struct CharacterAnimations {
 pub enum CharacterAction {
     Idle,
     Run,
+    /// Airborne - falling, or launched. Not a deliberate jump: nothing in the
+    /// game jumps on purpose yet, but a chaser walking off a ledge should not
+    /// keep running through the air.
+    Jump,
 }
 
 /// Marks a character whose skeleton has been wired up, so it happens once.
@@ -96,12 +110,14 @@ fn load_character_animations(
 
     // Graph node order is the order given here, unrelated to the clips' indices
     // in their source files - two sets of numbers that happen to look alike.
-    let (graph, nodes) = AnimationGraph::from_clips([clip(CLIP_IDLE), clip(CLIP_RUN)]);
+    let (graph, nodes) =
+        AnimationGraph::from_clips([clip(CLIP_IDLE), clip(CLIP_RUN), clip(CLIP_JUMP)]);
 
     commands.insert_resource(CharacterAnimations {
         graph: graphs.add(graph),
         idle: nodes[0],
         run: nodes[1],
+        jump: nodes[2],
     });
 }
 
@@ -210,6 +226,7 @@ fn drive_character_action(
         let node = match action {
             CharacterAction::Idle => animations.idle,
             CharacterAction::Run => animations.run,
+            CharacterAction::Jump => animations.jump,
         };
 
         let Ok((mut player, mut transitions)) = players.get_mut(rig.player) else {
@@ -219,5 +236,25 @@ fn drive_character_action(
         if !player.is_playing_animation(node) {
             transitions.play(&mut player, node, BLEND_TIME).repeat();
         }
+    }
+}
+
+/// Freezes a dead character's skeleton so the body can go limp.
+///
+/// Removing `CharacterAction` on death stops anything *changing* the clip, but
+/// an `AnimationPlayer` left alone carries on playing whatever it had - which
+/// is why corpses kept running on the spot while their physics body tumbled
+/// underneath them. Stopping the player leaves the skeleton in its last pose
+/// and hands the visible motion entirely to the rigid body.
+///
+/// This is also the honest limit of the effect: a real ragdoll simulates each
+/// bone as its own jointed body. Here the pose is frozen and the whole
+/// character tumbles as one piece.
+fn stop_on_death(died: On<Died>, rigs: Query<&RigReady>, mut players: Query<&mut AnimationPlayer>) {
+    let Ok(rig) = rigs.get(died.entity) else {
+        return;
+    };
+    if let Ok(mut player) = players.get_mut(rig.player) {
+        player.stop_all();
     }
 }

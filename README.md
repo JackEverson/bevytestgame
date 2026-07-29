@@ -117,8 +117,6 @@ Gameplay never touches an `AnimationPlayer`. It writes a `CharacterAction`;
   `weapons/firing.rs`; sharing it properly means lifting it somewhere common.
 - **glTF import logs `Unknown vertex attribute COLOR_1`** at startup. The Kenney
   mesh carries a second vertex-colour set Bevy does not use. Harmless.
-- **The zombie is untextured.** `zombie.glb` has a material but no embedded
-  image — the skin PNG needs wiring into Base Color as an Image Texture node
-  before export.
-- **Idle is a static pose**, borrowed from `run_animation.glb` index 0, until
-  `idle.fbx` is exported.
+- **Corpses are not true ragdolls.** The animation is frozen on death and the
+  whole body tumbles as one piece. A real ragdoll simulates each bone as its own
+  jointed body.
