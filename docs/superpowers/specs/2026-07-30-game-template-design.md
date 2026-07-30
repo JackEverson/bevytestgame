@@ -72,11 +72,19 @@ screens.
 ### The two seams that matter
 
 **`MovementIntent`.** Core reads WASD and yaw and writes
-`{ direction: Vec3, jump: bool, dash: bool, sprint: bool }`. The game crate's
-system reads it and fires its own scheme's actions — roughly 40 lines. A stamina
-game adds a system in its own crate that zeroes `sprint` when drained; core never
-learns stamina exists. A game needing a genuinely new verb (slide, wall-run) adds
-a variant to its own scheme enum, which is why the enum lives game-side.
+`{ direction: Vec3, jump: bool, dash: bool }`. The game crate's system reads it
+and fires its own scheme's actions — roughly 40 lines.
+
+The indirection is the whole point, and it needs no speculative fields to earn
+its keep. A stamina game adds a `Stamina` component and a system ordered *between*
+core's intent-writing and the game's action system, mutating the intent in place —
+zeroing `dash` when drained, scaling `direction` when exhausted. Core never learns
+stamina exists, and nothing had to be designed in advance for it.
+
+A game needing a genuinely new verb (slide, wall-run) adds a variant to its own
+scheme enum, which is why the enum lives game-side.
+
+No field is added to `MovementIntent` until something reads it.
 
 **`EnemyRegistry`.** Core cannot know what a "hoverer" is, but levels-as-data
 need to name enemies. Core holds a resource mapping `&str → spawn fn`; `game`
