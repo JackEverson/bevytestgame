@@ -330,10 +330,74 @@ spread cone geometry, and the hoverer stagger actually producing distinct offset
 **Not tested** — rendering, audio output, and anything requiring a GPU. Tests
 must run headless in CI.
 
+## ECS learning objectives
+
+This project exists to learn Rust and Bevy, with ECS specifically called out. So
+where two solutions are close in quality, the plan takes the one that teaches an
+ECS concept, and names the concept. Where the ECS-idiomatic route is genuinely
+worse, that gets said too — knowing where a pattern stops applying is part of
+learning it.
+
+Concepts deliberately exercised, each attached to work that needs doing anyway:
+
+| Concept | Where it lands |
+|---|---|
+| Component storage (table vs sparse set) | The horde perf work — see below |
+| Relationships | Wave membership |
+| Required components | Enemy and player spawn |
+| Command application timing | The one-frame gating gap |
+| Parallel iteration | Chaser steering at 110 agents |
+| States and scoped entities | The menu work |
+| Change detection | Already used well; extended to the HUD |
+
+### Archetype moves and the "components are state" pattern
+
+The codebase leans hard on gating by component presence: `Reloading` and
+`MeleeSwing` toggle on the player, and death removes `Enemy`, `Health`,
+`CharacterAction`, `LockedAxes`, `RigidBody` and `Collider`. This is idiomatic and
+reads well, and at current scale it is free.
+
+It stops being free at 110 chasers. Adding or removing a component moves an entity
+to a different archetype, copying its component data into new table storage. A
+wave wipe becomes 110 archetype moves in one frame, each copying everything the
+entity owns.
+
+The fix is not to abandon the pattern. Bevy has
+`#[component(storage = "SparseSet")]` for exactly this case: components toggled
+frequently, queried less often than they change. Insert and remove become O(1)
+with no table copy. Candidates are `Reloading`, `MeleeSwing`, `RisingSection`, and
+the death-path markers.
+
+This is measured, not assumed — the diagnostics land first, and storage changes
+are justified against numbers.
+
+### Wave membership as a relationship
+
+`WaveMember(usize)` is an index, and clearing is a query that filters every living
+enemy and counts matches. Bevy relationships maintain the reverse side
+automatically, so a `WaveMember` → `Wave` entity relationship turns "is this wave
+clear" into reading whether the wave entity has zero related members — no scan.
+
+This is a better fit *and* a good introduction to relationships, which also
+explains what `ChildOf`/`Children` actually are and why `ragdoll.rs` detaching
+bones with `remove::<ChildOf>()` works the way it does.
+
+### Command application timing
+
+`.chain()` orders systems but does not flush commands between them, so
+`commands.insert(MeleeSwing)` in `start_melee` is invisible to `firing::fire` in
+the same frame — press melee and fire together and both happen. Harmless at 16ms,
+but it is the exact caveat to the "gating by component presence" pattern, and
+fixing it with an explicit `ApplyDeferred` is the lesson in how command queues and
+schedules actually work.
+
 ## Agent-driven development
 
 - `cargo clippy --all-targets -- -D warnings` clean, as a gate.
 - `cargo test` runs headless with no GPU.
+- **Commits at phase boundaries only**, grouping like work — all the crate-split
+  moves in one commit, all the balance retuning in another. Not one commit per
+  task.
 - `CLAUDE.md` recording build/test/run commands, the core/game boundary rule, and
   the conventions the existing code already follows (one plugin per feature,
   comments explain *why*, data over code).
