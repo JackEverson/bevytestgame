@@ -8,6 +8,10 @@
 # Tracing output from bevy/trace_chrome.
 trace-*.json
 
+# Scratch workspace for agent-driven plan execution: ledgers, task briefs and
+# review packages. Ephemeral coordination state, not project history.
+/.superpowers
+
 # Deliberately NOT ignored:
 #   Cargo.lock         - binary, not a library: builds should be reproducible.
 #   .cargo/config.toml - holds the linker config that keeps rebuilds fast.

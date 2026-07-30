@@ -117,3 +117,46 @@ impl AssetLoader for WeaponLoader {
         &["weapon.ron"]
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn weapon_rotated(degrees: [f32; 3]) -> Quat {
+        Weapon {
+            name: "test".into(),
+            model: String::new(),
+            sound: String::new(),
+            crosshair: String::new(),
+            model_offset: [0.0; 3],
+            model_rotation: degrees,
+            model_scale: 1.0,
+            ammo: AmmoKind::Shells,
+            magazine_size: 1,
+            starting_reserve: 0,
+            reload_time: 0.0,
+            cooldown: 0.0,
+            max_distance: 1.0,
+            damage: 0.0,
+            spread: 0.0,
+            shot_count: 1,
+            kick_min: [0.0; 2],
+            kick_max: [0.0; 2],
+        }
+        .model_rotation()
+    }
+
+    #[test]
+    fn the_180_degree_turn_in_the_weapon_files_is_a_half_turn() {
+        // Both shipped weapons carry `model_rotation: (0, 180, 0)` because the
+        // models are authored facing +Z. If this stopped being a half turn the
+        // guns would point backwards.
+        let rotated = weapon_rotated([0.0, 180.0, 0.0]) * Vec3::Z;
+        assert!((rotated - Vec3::NEG_Z).length() < 1e-5, "got {rotated:?}");
+    }
+
+    #[test]
+    fn zero_degrees_is_identity() {
+        assert!(weapon_rotated([0.0; 3]).is_near_identity());
+    }
+}

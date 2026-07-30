@@ -116,7 +116,7 @@ fn drop_on_death(
 
     let kind = players
         .single()
-        .map(|pouch| choose_kind(pouch))
+        .map(choose_kind)
         .unwrap_or(AmmoKind::Shells);
 
     let amount = rng.random_range(DROP_AMOUNT);

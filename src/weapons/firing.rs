@@ -17,6 +17,23 @@ const IMPACT_SIZE: f32 = 0.12;
 #[derive(Component)]
 pub struct Impact(Timer);
 
+/// Not mid-reload and not mid-swing.
+///
+/// `Without<Reloading>` is the entire "you cannot shoot mid-reload" rule. A
+/// reloading player is simply not in this query, so there is no check to
+/// forget and no flag to leave stale.
+type ReadyToFirePlayers<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static mut WeaponInventory,
+        &'static mut WeaponCooldown,
+        &'static mut PlayerLook,
+    ),
+    (Without<Reloading>, Without<MeleeSwing>),
+>;
+
 #[allow(clippy::too_many_arguments)]
 pub fn fire(
     mut commands: Commands,
@@ -25,20 +42,8 @@ pub fn fire(
     spatial: SpatialQuery,
     weapons: Res<Assets<Weapon>>,
     assets: Res<AssetServer>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    // `Without<Reloading>` is the entire "you cannot shoot mid-reload" rule.
-    // A reloading player is simply not in this query, so there is no check to
-    // forget and no flag to leave stale.
-    mut players: Query<
-        (
-            Entity,
-            &mut WeaponInventory,
-            &mut WeaponCooldown,
-            &mut PlayerLook,
-        ),
-        (Without<Reloading>, Without<MeleeSwing>),
-    >,
+    impact_assets: Res<ImpactAssets>,
+    mut players: ReadyToFirePlayers,
     cameras: Query<&GlobalTransform, With<PlayerCamera>>,
     damageable: Query<(), With<Health>>,
 ) {
@@ -107,8 +112,7 @@ pub fn fire(
 
             spawn_impact(
                 &mut commands,
-                &mut meshes,
-                &mut materials,
+                &impact_assets,
                 origin + direction * hit.distance,
                 hit.normal,
             );
@@ -149,25 +153,40 @@ fn spread_direction(camera: &GlobalTransform, spread: f32, distance: f32) -> Dir
     Dir3::new(forward + offset).unwrap_or(Dir3::NEG_Z)
 }
 
-fn spawn_impact(
-    commands: &mut Commands,
-    meshes: &mut Assets<Mesh>,
-    materials: &mut Assets<StandardMaterial>,
-    position: Vec3,
-    normal: Vec3,
-) {
-    let material = materials.add(StandardMaterial {
-        base_color: Color::srgb(1.0, 0.85, 0.4),
-        // Unlit and emissive so it reads as a flash rather than a sticker.
-        unlit: true,
-        ..default()
-    });
+/// Mesh and material shared by every impact mark.
+///
+/// Built once rather than per hit. A material per impact means a unique bind
+/// group per impact, which cannot batch with anything - and at the repeater's
+/// ten shots a second it is ten asset creations and ten destructions every
+/// second for marks that live 0.15s. Same reasoning as `ProjectileAssets`.
+#[derive(Resource)]
+pub(super) struct ImpactAssets {
+    mesh: Handle<Mesh>,
+    material: Handle<StandardMaterial>,
+}
 
+pub fn init_impact_assets(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    commands.insert_resource(ImpactAssets {
+        mesh: meshes.add(Rectangle::new(IMPACT_SIZE, IMPACT_SIZE)),
+        material: materials.add(StandardMaterial {
+            base_color: Color::srgb(1.0, 0.85, 0.4),
+            // Unlit and emissive so it reads as a flash rather than a sticker.
+            unlit: true,
+            ..default()
+        }),
+    });
+}
+
+fn spawn_impact(commands: &mut Commands, assets: &ImpactAssets, position: Vec3, normal: Vec3) {
     commands.spawn((
         Name::new("Impact"),
         Impact(Timer::from_seconds(IMPACT_LIFETIME, TimerMode::Once)),
-        Mesh3d(meshes.add(Rectangle::new(IMPACT_SIZE, IMPACT_SIZE))),
-        MeshMaterial3d(material),
+        Mesh3d(assets.mesh.clone()),
+        MeshMaterial3d(assets.material.clone()),
         // Lifted very slightly off the surface, or it z-fights with the wall.
         Transform::from_translation(position + normal * 0.01).looking_to(normal, Vec3::Y),
     ));
@@ -182,5 +201,61 @@ pub fn tick_impacts(
         if impact.0.tick(time.delta()).is_finished() {
             commands.entity(entity).despawn();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::ecs::system::RunSystemOnce;
+
+    /// Runs the real startup system rather than hand-building an `ImpactAssets`,
+    /// so this test would fail if `init_impact_assets` ever stopped actually
+    /// sharing a single mesh and material. `Assets::add` needs no `AssetServer`,
+    /// so a bare `World` carrying just the two asset stores is enough - no
+    /// rendering or `AssetPlugin` required.
+    fn init_test_world() -> (World, ImpactAssets) {
+        let mut world = World::new();
+        world.init_resource::<Assets<Mesh>>();
+        world.init_resource::<Assets<StandardMaterial>>();
+        world
+            .run_system_once(init_impact_assets)
+            .expect("init_impact_assets should not fail to run");
+        let assets = world
+            .remove_resource::<ImpactAssets>()
+            .expect("init_impact_assets should have inserted ImpactAssets");
+        (world, assets)
+    }
+
+    #[test]
+    fn impacts_share_one_mesh_and_material() {
+        // Handle equality is what makes batching possible - two impacts with
+        // merely *equivalent* meshes and materials would still be separate
+        // bind groups. This is exactly what a reintroduced per-impact
+        // `Assets::add` would break while still looking identical on screen.
+        let (mut world, assets) = init_test_world();
+
+        {
+            let mut commands = world.commands();
+            spawn_impact(&mut commands, &assets, Vec3::ZERO, Vec3::Y);
+            spawn_impact(&mut commands, &assets, Vec3::X, Vec3::Y);
+        }
+        world.flush();
+
+        let handles: Vec<_> = world
+            .query::<(&Mesh3d, &MeshMaterial3d<StandardMaterial>)>()
+            .iter(&world)
+            .map(|(mesh, material)| (mesh.0.clone(), material.0.clone()))
+            .collect();
+
+        assert_eq!(handles.len(), 2, "expected exactly two spawned impacts");
+        assert_eq!(
+            handles[0].0, handles[1].0,
+            "impacts should share one mesh handle"
+        );
+        assert_eq!(
+            handles[0].1, handles[1].1,
+            "impacts should share one material handle"
+        );
     }
 }

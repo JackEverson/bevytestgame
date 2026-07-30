@@ -9,6 +9,7 @@ mod atmosphere;
 mod audio;
 mod checkpoint;
 mod combat;
+mod diagnostics;
 mod encounter;
 mod enemy;
 mod hud;
@@ -17,6 +18,8 @@ mod pickup;
 mod player;
 mod projectile;
 mod ragdoll;
+#[cfg(test)]
+mod test_support;
 mod weapons;
 
 use avian3d::prelude::*;
@@ -40,6 +43,7 @@ fn main() {
             audio::GameAudioPlugin,
             checkpoint::CheckpointPlugin,
             combat::CombatPlugin,
+            diagnostics::GameDiagnosticsPlugin,
             level::LevelPlugin,
             projectile::ProjectilePlugin,
             ragdoll::RagdollPlugin,

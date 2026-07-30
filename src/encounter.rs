@@ -140,22 +140,13 @@ struct RisingSection {
     target_y: f32,
 }
 
-#[derive(Resource)]
+#[derive(Resource, Default)]
 struct WaveProgress {
     current: usize,
     /// Counts down after a wave clears. `None` while one is still being fought
     /// - an `Option` rather than a bool plus a timer, so the two cannot
-    /// disagree with each other.
+    ///   disagree with each other.
     countdown: Option<Timer>,
-}
-
-impl Default for WaveProgress {
-    fn default() -> Self {
-        Self {
-            current: 0,
-            countdown: None,
-        }
-    }
 }
 
 /// Section zero is built at its final height rather than raised - you are

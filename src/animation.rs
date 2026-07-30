@@ -121,6 +121,11 @@ fn load_character_animations(
     });
 }
 
+/// Characters that still need their rig annotated: they carry `CharacterAction`
+/// (so they are a character at all) but not yet `RigReady`.
+type UnannotatedCharacters<'w, 's> =
+    Query<'w, 's, (Entity, &'static Children), (With<CharacterAction>, Without<RigReady>)>;
+
 /// Does what the glTF loader would have done if the model file had contained
 /// animations: tags every bone with its target id and gives the rig a player.
 ///
@@ -130,7 +135,7 @@ fn load_character_animations(
 fn annotate_rig(
     mut commands: Commands,
     animations: Res<CharacterAnimations>,
-    characters: Query<(Entity, &Children), (With<CharacterAction>, Without<RigReady>)>,
+    characters: UnannotatedCharacters,
     children: Query<&Children>,
     names: Query<&Name>,
 ) {

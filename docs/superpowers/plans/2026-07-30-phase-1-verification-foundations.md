@@ -193,20 +193,46 @@ use bevy::prelude::*;
 use std::time::Duration;
 
 /// An `App` with the minimum needed to run systems and observers.
+///
+/// `MinimalPlugins` rather than `DefaultPlugins`: a task pool, a frame counter
+/// and a clock, with no renderer, window or audio device to require a GPU.
 pub fn test_app() -> App {
     let mut app = App::new();
     app.add_plugins(MinimalPlugins);
+
+    // Virtual time clamps a single frame to `max_delta` - 250ms by default - so
+    // that one stalled frame cannot make the simulation leap. Tests deliberately
+    // jump whole seconds at a time (a 2.2s reload, a 60s corpse lifetime), and
+    // with the clamp in place those advances would silently arrive short and the
+    // test would fail for a reason that has nothing to do with what it asserts.
+    app.world_mut()
+        .resource_mut::<Time<Virtual>>()
+        .set_max_delta(Duration::from_secs(3600));
+
+    // Warm-up frame. `Time<Real>` derives its delta from the gap since the
+    // previous update, so the very first update has no previous instant to
+    // measure against and reports zero however the clock is driven. Burning
+    // that frame here - with an explicit zero step, so it contributes nothing
+    // to `elapsed` - means the first `advance` a test calls is the first one
+    // that counts. Without it every test silently loses its opening step.
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+    app.update();
+
     app
 }
 
 /// Advances the clock by `secs` and runs exactly one update.
 ///
-/// `Time::advance_by` sets the delta directly, so a system reading
-/// `time.delta()` sees precisely this value regardless of real elapsed time.
+/// `TimeUpdateStrategy::ManualDuration` is the hook Bevy provides for this:
+/// `time_system` runs in `First` on every update and would otherwise overwrite
+/// `Time` from the real clock, so setting the delta directly on `Time` before
+/// calling `update` does not survive the frame it was set for. Driving the
+/// strategy instead means the delta a system reads is exactly this value, and
+/// a test cannot fail because the machine running it was busy.
 pub fn advance(app: &mut App, secs: f32) {
-    app.world_mut()
-        .resource_mut::<Time>()
-        .advance_by(Duration::from_secs_f32(secs));
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(
+        Duration::from_secs_f32(secs),
+    ));
     app.update();
 }
 ```
@@ -661,11 +687,11 @@ Run: `cargo run`, capture the cursor, and empty the repeater into a wall. Expect
 
 ---
 
-## Task 7: Close the one-frame gating gap
+## Task 7: Make the sync point on the melee/fire edge explicit
 
-`.chain()` orders systems but does not flush the command queue between them. `start_melee` inserts `MeleeSwing` via `Commands`, so `fire` — running later in the same chain — still matches `Without<MeleeSwing>` and shoots on the same frame the swing starts.
-
-This is the exact caveat to the codebase's "gating by component presence" pattern, and worth fixing explicitly rather than tolerating, because the pattern gets leaned on much harder in later phases.
+> **Premise corrected during execution.** This task was written believing `.chain()` orders systems without flushing the command queue, so `start_melee`'s queued `MeleeSwing` insert would be invisible to `fire` in the same frame and a player could swing and shoot from one input. That was wrong. `ScheduleBuildSettings::auto_insert_apply_deferred` defaults to `true`, and both `start_melee` and `resolve_melee` take `Commands`, so Bevy had already placed a sync point on the `resolve_melee → fire` edge. **There was no bug**, and gating by component presence held.
+>
+> The task still runs, with its purpose changed: place the sync point explicitly where Bevy would have placed it anyway (verified, so it costs nothing), comment it with the real mechanism, and add a test demonstrating flush semantics on toy systems with the setting disabled. The ECS lesson stands — it is simply about when Bevy inserts sync points for you and how to opt out with `chain_ignore_deferred()`, rather than about a bug.
 
 **Files:**
 - Modify: `src/weapons/mod.rs`
@@ -872,9 +898,12 @@ Fixes three real bugs found while reading:
 - impacts allocated a mesh and material per hit, ten times a second under
   the repeater. Now a shared resource, matching ProjectileAssets.
 
-Also inserts ApplyDeferred between the melee and firing systems: .chain()
-orders systems but does not flush commands, so a swing and a shot could
-both fire from one frame's input."
+Also writes out the sync point on the melee/fire edge explicitly. The
+melee-and-shoot-from-one-input bug this phase set out to fix turned out
+not to exist: auto_insert_apply_deferred defaults to true, so Bevy had
+already placed a sync point there. The explicit ApplyDeferred lands on
+the same edge and costs nothing, and the comment now documents the real
+mechanism."
 ```
 
 ---
@@ -888,3 +917,15 @@ both fire from one frame's input."
 **Type consistency.** `ImpactAssets` fields (`mesh`, `material`) are used identically in Tasks 6.1 and 6.2. `stagger_phase(&mut impl Rng, f32) -> Duration` is defined in Task 4.3 and called with matching types in 4.1 and 4.4. `test_app()` and `advance()` are defined in Task 2.1 and used with matching signatures in 2.3.
 
 **Known gap, accepted.** Task 7's verification is manual — pressing two keys on one frame is awkward to assert in a headless test, because it needs the weapons plugin's full schedule plus an asset server. It becomes cheaply testable in Phase 4 once weapons load from a registry, and gets a test then.
+
+## Execution notes
+
+Recorded during execution, because the pattern matters more than any single entry: **five of the nine tasks turned up defects in this plan.** The prewritten code in a plan document reads as verified but is only desk-checked, and implementers working against a real compiler found the errors faster than review of the plan ever would have.
+
+- **Task 1** — the file list of clippy warnings was stale; a ninth existed at `ragdoll.rs:155`.
+- **Task 2** — the test harness could not work. `Time::advance_by` is overwritten by `TimePlugin`'s `time_system` in `First`; then `Time<Virtual>` clamps a frame to a 250ms `max_delta`; then the *first* update reports zero delta regardless, because `Time<Real>` measures against a previous instant that does not yet exist. Three separate traps in eight lines.
+- **Task 3** — the characterisation tests all sampled phase boundaries, so the easing curve could be changed from cubic to sextic with every test still passing.
+- **Task 6** — the claim that removing two parameters would drop `fire` below clippy's argument threshold was wrong; it went 11 → 10 against a limit of 7.
+- **Task 7** — the bug the task existed to fix did not exist. See the note on that task.
+
+**Consequence for Phases 2-6:** write plans as requirements plus verification criteria, not as prewritten implementations. State what must be true and how to prove it; let the implementer derive the code against a compiler. Prewritten-but-wrong code cost more fix rounds than no code would have.

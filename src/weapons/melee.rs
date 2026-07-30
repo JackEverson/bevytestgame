@@ -39,12 +39,16 @@ pub struct MeleeSwing {
     landed: bool,
 }
 
+/// Players eligible to start a swing: not already swinging, not reloading.
+type ReadyToSwingPlayers<'w, 's> =
+    Query<'w, 's, Entity, (With<Player>, Without<MeleeSwing>, Without<Reloading>)>;
+
 /// Starts a swing. Not available mid-swing or mid-reload.
 pub fn start_melee(
     mut commands: Commands,
     keys: Res<ButtonInput<KeyCode>>,
     assets: Res<AssetServer>,
-    players: Query<Entity, (With<Player>, Without<MeleeSwing>, Without<Reloading>)>,
+    players: ReadyToSwingPlayers,
 ) {
     if !keys.just_pressed(KeyCode::KeyV) {
         return;
@@ -190,4 +194,71 @@ fn swing_pose(elapsed: f32) -> (Vec3, Quat) {
 /// Fast at first, slowing toward the end.
 fn ease_out(t: f32) -> f32 {
     1.0 - (1.0 - t).powi(3)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_swing_starts_and_ends_at_rest() {
+        let (start, start_rotation) = swing_pose(0.0);
+        assert_eq!(start, Vec3::ZERO);
+        assert!(start_rotation.is_near_identity());
+
+        // At the very end of the swing the weapon must be back where sway
+        // expects to find it, or the next frame snaps.
+        let (end, end_rotation) = swing_pose(SWING_TIME);
+        assert!(end.length() < 1e-4, "got {end:?}");
+        assert!(end_rotation.is_near_identity());
+    }
+
+    #[test]
+    fn the_weapon_is_fully_wound_up_when_damage_lands() {
+        // Contact and the end of the windup are the same instant by design:
+        // what you see and what the game does are one event, not two.
+        let (translation, _) = swing_pose(CONTACT_TIME);
+        assert!((translation - WINDUP_OFFSET).length() < 1e-4);
+    }
+
+    #[test]
+    fn the_sweep_carries_the_weapon_left() {
+        // Windup is to the right (+x), follow-through to the left (-x).
+        let (windup, _) = swing_pose(CONTACT_TIME);
+        let (follow, _) = swing_pose(CONTACT_TIME + SWEEP_TIME);
+        assert!(windup.x > 0.0, "windup should be right of centre");
+        assert!(follow.x < 0.0, "follow-through should be left of centre");
+    }
+
+    #[test]
+    fn the_windup_eases_out_rather_than_moving_linearly() {
+        // Every other swing test lands on a phase boundary, where any easing
+        // function gives the same answer - so the curve's shape would otherwise
+        // be free to change silently, which is exactly what retuning "feel"
+        // does. `ease_out` is cubic, so halfway through the windup in time is
+        // 1 - 0.5^3 = 0.875 of the way through it in space. That gap between
+        // 0.875 and a linear 0.5 *is* the easing.
+        let (halfway, _) = swing_pose(CONTACT_TIME * 0.5);
+        let expected = WINDUP_OFFSET * 0.875;
+
+        assert!(
+            (halfway - expected).length() < 1e-5,
+            "expected {expected:?} halfway through an eased windup, got {halfway:?}"
+        );
+    }
+
+    #[test]
+    fn the_strike_itself_is_linear() {
+        // The sweep is deliberately *not* eased - easing here would soften the
+        // one moment that should feel abrupt. So halfway through it in time is
+        // exactly halfway through it in space, and this fails if anyone
+        // "improves" the strike by smoothing it.
+        let (midpoint, _) = swing_pose(CONTACT_TIME + SWEEP_TIME * 0.5);
+        let expected = WINDUP_OFFSET.lerp(FOLLOW_OFFSET, 0.5);
+
+        assert!(
+            (midpoint - expected).length() < 1e-5,
+            "expected {expected:?} at the midpoint of a linear strike, got {midpoint:?}"
+        );
+    }
 }

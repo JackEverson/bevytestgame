@@ -384,12 +384,24 @@ bones with `remove::<ChildOf>()` works the way it does.
 
 ### Command application timing
 
-`.chain()` orders systems but does not flush commands between them, so
-`commands.insert(MeleeSwing)` in `start_melee` is invisible to `firing::fire` in
-the same frame — press melee and fire together and both happen. Harmless at 16ms,
-but it is the exact caveat to the "gating by component presence" pattern, and
-fixing it with an explicit `ApplyDeferred` is the lesson in how command queues and
-schedules actually work.
+**Corrected during Phase 1.** This section originally claimed `.chain()` orders
+systems without flushing commands, so `commands.insert(MeleeSwing)` in
+`start_melee` would be invisible to `firing::fire` in the same frame, letting a
+player swing and shoot from one input. That was wrong.
+
+`ScheduleBuildSettings::auto_insert_apply_deferred` defaults to `true` in Bevy
+0.19. During schedule building, any edge whose source system takes `Commands`
+gets a sync point inserted automatically — and both `start_melee` and
+`resolve_melee` take `Commands`, so the `resolve_melee → fire` edge already had
+one. The bug never existed; gating by component presence held.
+
+The lesson survives the correction, and is arguably better for it: sync points
+are a thing Bevy inserts *for* you, and the interesting question is when it does
+not. The opt-out is `chain_ignore_deferred()`, and `ApplyDeferred` written
+explicitly is how you place one yourself. Phase 1 keeps an explicit one on that
+edge — verified to land exactly where auto-insertion would have put it, so it
+costs nothing — with a comment stating the real mechanism, plus a test
+demonstrating flush semantics on two toy systems with the setting disabled.
 
 ## Agent-driven development
 

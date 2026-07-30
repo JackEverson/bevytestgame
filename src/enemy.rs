@@ -15,6 +15,7 @@ use avian3d::prelude::*;
 use bevy::prelude::*;
 use rand::Rng;
 use std::f32::consts::PI;
+use std::time::Duration;
 
 use crate::animation::{
     CHARACTER_FACING_OFFSET, CHARACTER_MODEL, CHARACTER_SCALE, CharacterAction,
@@ -143,20 +144,31 @@ pub fn spawn_enemy(
                 Name::new("Hoverer"),
                 Hoverer {
                     home: position,
-                    // Staggered by position so a row of enemies does not fire in
-                    // lockstep, which reads as obviously mechanical.
-                    attack_timer: Timer::from_seconds(
-                        ATTACK_INTERVAL + (position.x.abs() % 1.0) * 0.5,
-                        TimerMode::Repeating,
-                    ),
+                    // Identical interval for every hoverer, but each starts at a
+                    // different point in it, so a row of them does not fire in
+                    // lockstep.
+                    attack_timer: {
+                        let mut timer =
+                            Timer::from_seconds(ATTACK_INTERVAL, TimerMode::Repeating);
+                        timer.set_elapsed(stagger_phase(&mut rand::rng(), ATTACK_INTERVAL));
+                        timer
+                    },
                 },
                 Health::new(ENEMY_HEALTH),
                 WorldAssetRoot(
                     assets.load(GltfAssetLabel::Scene(0).from_asset("models/enemy-flying.glb")),
                 ),
-                // Static, not dynamic: it holds its position by script rather than
-                // by simulation. It still needs a collider so shots can hit it.
-                RigidBody::Static,
+                // Kinematic, not static: it holds its position by script rather than
+                // by simulation, and a body that moves every frame must say so. This is
+                // a performance rule, not a correctness one - Avian's `transform_to_position`
+                // sync writes to `Position` with no `RigidBody` filter, so a `Static` body
+                // whose `Transform` is overwritten every frame would still collide
+                // correctly. What it would break is the static collider tree's broad-phase
+                // optimiser, which assumes a static leaf's `moved_ratio` stays at 0.0 and
+                // skips re-sorting work on that assumption; forcing a "static" leaf to move
+                // every frame defeats it and makes the tree pay to re-check what it was
+                // built to treat as settled.
+                RigidBody::Kinematic,
                 Collider::sphere(0.6),
             ));
         }
@@ -197,6 +209,17 @@ pub fn spawn_enemy(
     };
 
     entity.id()
+}
+
+/// A random starting point within one attack interval.
+///
+/// Staggering is done by *phase*, not by interval. Varying the interval - which
+/// is what the position-based version did - makes some hoverers permanently
+/// slower than others and lets them drift back into sync. Offsetting where each
+/// one starts within an identical interval keeps the fire rate uniform and the
+/// timing spread permanently.
+fn stagger_phase(rng: &mut impl Rng, interval: f32) -> Duration {
+    Duration::from_secs_f32(rng.random_range(0.0..interval))
 }
 
 fn hover_and_aim(
@@ -397,6 +420,11 @@ fn chase_and_strike(
     }
 }
 
+/// Anything that should be removed when it leaves the world: live enemies and
+/// the corpses and ragdoll parts they leave behind.
+type FallenQuery<'w, 's> =
+    Query<'w, 's, (Entity, &'static GlobalTransform), Or<(With<Enemy>, With<Corpse>)>>;
+
 /// Anything that falls out of the world is removed.
 ///
 /// The obvious reason is tidiness - a chaser that walked off an edge otherwise
@@ -406,10 +434,7 @@ fn chase_and_strike(
 /// The important reason is that a live enemy below the level keeps its
 /// `WaveMember`, so the wave can never clear and the next section never rises.
 /// A corridor makes that far likelier than an enclosed arena did.
-fn cull_fallen(
-    mut commands: Commands,
-    fallen: Query<(Entity, &GlobalTransform), Or<(With<Enemy>, With<Corpse>)>>,
-) {
+fn cull_fallen(mut commands: Commands, fallen: FallenQuery) {
     for (entity, transform) in &fallen {
         if transform.translation().y < ENEMY_KILL_HEIGHT {
             commands.entity(entity).despawn();
@@ -556,5 +581,158 @@ fn tick_corpses(
         if corpse.0.tick(time.delta()).is_finished() {
             commands.entity(entity).despawn();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::asset::AssetPlugin;
+    use bevy::world_serialization::WorldSerializationPlugin;
+
+    /// The authored x positions of every hoverer in the corridor.
+    const AUTHORED_X: [f32; 6] = [-9.0, 9.0, -11.0, 11.0, -12.0, 12.0];
+
+    #[test]
+    fn the_old_position_based_stagger_was_always_zero() {
+        // Documents the bug this replaced: every authored hoverer sat at a
+        // whole-numbered x, so the modulo produced no offset at all and they
+        // fired in perfect lockstep.
+        for x in AUTHORED_X {
+            assert_eq!((x.abs() % 1.0) * 0.5, 0.0);
+        }
+    }
+
+    #[test]
+    fn stagger_phase_spreads_hoverers_across_the_interval() {
+        let mut rng = rand::rng();
+        let phases: Vec<f32> = (0..AUTHORED_X.len())
+            .map(|_| stagger_phase(&mut rng, ATTACK_INTERVAL).as_secs_f32())
+            .collect();
+
+        // Every phase lands inside one interval...
+        for phase in &phases {
+            assert!(
+                (0.0..ATTACK_INTERVAL).contains(phase),
+                "phase {phase} outside [0, {ATTACK_INTERVAL})"
+            );
+        }
+
+        // ...and they are not all the same value, which was the actual bug.
+        let first = phases[0];
+        assert!(
+            phases.iter().any(|p| (p - first).abs() > f32::EPSILON),
+            "all phases identical: {phases:?}"
+        );
+    }
+
+    /// Spawns hoverers through the real `spawn_enemy` arm rather than calling
+    /// `stagger_phase` directly - `stagger_phase` being correct in isolation
+    /// says nothing about whether the spawn site actually uses it.
+    fn spawn_hoverers(positions: &[f32]) -> (App, Vec<Entity>) {
+        let mut app = crate::test_support::test_app();
+        app.add_plugins((AssetPlugin::default(), WorldSerializationPlugin));
+
+        let world = app.world_mut();
+        let assets = world.resource::<AssetServer>().clone();
+        let entities = {
+            let mut commands = world.commands();
+            positions
+                .iter()
+                .map(|&x| {
+                    spawn_enemy(
+                        &mut commands,
+                        &assets,
+                        EnemyKind::Hoverer,
+                        Vec3::new(x, 0.0, 0.0),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        world.flush();
+
+        (app, entities)
+    }
+
+    #[test]
+    fn hoverers_spawned_at_the_same_x_get_different_phases() {
+        // The exact case the old code got wrong: `(x.abs() % 1.0) * 0.5` is
+        // identical for any two hoverers at the same x, so this is the
+        // scenario that would still fail if the fix were correct on paper but
+        // never actually wired into the spawn arm.
+        let (app, entities) = spawn_hoverers(&[9.0, 9.0]);
+
+        let phases: Vec<_> = entities
+            .iter()
+            .map(|&e| app.world().get::<Hoverer>(e).unwrap().attack_timer.elapsed())
+            .collect();
+
+        assert_ne!(
+            phases[0], phases[1],
+            "two hoverers spawned at the same x got identical phases: {phases:?}"
+        );
+    }
+
+    #[test]
+    fn every_hoverer_shares_the_same_attack_interval() {
+        // Only the *phase* should vary between hoverers; a test that checked
+        // only that phases differ would still pass if the fix accidentally
+        // varied the interval too, which is precisely the bug being replaced.
+        let (app, entities) = spawn_hoverers(&AUTHORED_X);
+
+        for entity in entities {
+            let duration = app
+                .world()
+                .get::<Hoverer>(entity)
+                .unwrap()
+                .attack_timer
+                .duration();
+            assert_eq!(duration, Duration::from_secs_f32(ATTACK_INTERVAL));
+        }
+    }
+
+    #[test]
+    fn hoverer_spawns_kinematic_not_static() {
+        // `hover_and_aim` writes this entity's `Transform` - including a
+        // `look_at` - every frame, unconditionally. `Kinematic` is what tells
+        // Avian a body is moved by script rather than by the solver; `Static`
+        // would be cheaper only in the sense that Avian would stop tracking it
+        // at all, on the assumption that a static body never moves. It would
+        // still compile, the collider would still exist, and this test is the
+        // only thing that would catch it regressing back.
+        let (app, entities) = spawn_hoverers(&[0.0]);
+
+        assert_eq!(
+            app.world().get::<RigidBody>(entities[0]),
+            Some(&RigidBody::Kinematic)
+        );
+    }
+
+    #[test]
+    fn death_still_overwrites_the_body_type_with_dynamic() {
+        // `on_enemy_died` does not branch on what `RigidBody` variant the
+        // corpse had - it unconditionally `insert`s `Dynamic`, and `insert`
+        // replaces whatever value is already there. That is the exact
+        // mechanism that let `Dynamic` overwrite `Static` before this change;
+        // it overwrites `Kinematic` for the identical reason, so switching the
+        // spawn arm does not touch the death path at all.
+        let (mut app, entities) = spawn_hoverers(&[0.0]);
+        app.add_observer(on_enemy_died);
+        // `on_enemy_died` plays a death sound, which needs the asset type
+        // registered even though nothing in this test renders audio.
+        app.init_asset::<bevy::audio::AudioSource>();
+        let entity = entities[0];
+
+        {
+            let world = app.world_mut();
+            let mut commands = world.commands();
+            commands.trigger(Died { entity });
+            world.flush();
+        }
+
+        assert_eq!(
+            app.world().get::<RigidBody>(entity),
+            Some(&RigidBody::Dynamic)
+        );
     }
 }

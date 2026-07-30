@@ -152,6 +152,7 @@ impl Plugin for RagdollPlugin {
 }
 
 #[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments)]
 fn build_ragdoll(
     died: On<Died>,
     mut commands: Commands,
